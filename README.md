@@ -17,7 +17,7 @@ came from:
 | Pollstar | Upcoming shows with headliner/support flags, saved before they disappear (past dates aren't public) | ✅ `concertdb pollstar-add` / `pollstar` |
 | Concert Archives (concertarchives.org) | Fan-logged past shows with full lineups, often older and smaller shows | planned (checking terms first) |
 | Wayback Machine | Archived venue calendars for past years | planned |
-| Web search + Gemini | Fills specific gaps (a known show with no opener listed), a tour at a time: Firecrawl search finds pages, Gemini reads them, answers are checked against the pages; also adds tour dates the ledger lacks | ✅ `concertdb gemini` |
+| Web search + Gemini | Fills specific gaps (a known show with no opener listed), a tour at a time: web search (context.dev, a local SearXNG, then Firecrawl) finds pages, Gemini reads them, answers are checked against the pages; also adds tour dates the ledger lacks | ✅ `concertdb gemini` |
 | Bandsintown | Past events with lineups (needs an `app_id`) | planned |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works and
