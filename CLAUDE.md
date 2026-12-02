@@ -36,3 +36,5 @@ a change affects what they describe.
   `concertdb smoke-test` run on the crawler machine (this dev environment
   can't reach the live sites).
 - Never commit `data/` or `.env`.
+- License: FSL-1.1-MIT (`LICENSE.md`; MIT up to `bd90c0a`). Contributors sign
+  Banded's CLA (CLA Assistant). See CONTRIBUTING.md.

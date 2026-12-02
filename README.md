@@ -197,3 +197,42 @@ Zebulon, optionally one page with `--page-url`) into a throwaway database
 under `data/smoke/`, prints PASS/FAIL per source, and never touches the real
 ledger or its daily budgets. Its saved responses in `data/smoke/raw/` make
 good new test fixtures.
+
+## Contributing
+
+Contributions are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup,
+the rules sources follow and how pull requests work. On your first pull request
+you'll be asked to sign the
+[Banded Contributor License Agreement](https://github.com/banded-fm/banded/blob/main/CLA.md)
+(one click, and it covers Banded too; you keep the copyright in your work).
+
+## License
+
+banded-data was created by Rahul Jaisimha, who owns it as part of Banded.
+
+The code is licensed under the [Functional Source License, Version 1.1, MIT
+Future License](LICENSE.md) (FSL-1.1-MIT), like Banded:
+
+- You can use, copy, change and share it for any purpose except a **competing
+  use**: offering it, or something built from it, in a commercial product or
+  service that substitutes for banded-data or Banded, or offers substantially
+  the same functionality.
+- Personal use, non-commercial research and education, and contributing back
+  are all fine.
+- Each version becomes available under the **MIT license** two years after
+  it's released.
+- Keep the copyright notice and the license with any copy.
+
+Versions up to and including commit
+[`bd90c0a`](https://github.com/banded-fm/banded-data/commit/bd90c0a)
+(November 2026) were released under the MIT license and remain available under
+it.
+
+**The data is not covered by this license.** The ledger isn't published (it
+lives in `data/`, which is never committed, and in a private backup bucket).
+What the crawler collects keeps its sources' terms: setlist.fm's API terms,
+Pollstar's, the venue and ticketing pages', and MusicBrainz's data license
+(core data CC0, tags and genres CC BY-NC-SA 3.0). If you run the crawler, you
+use your own keys and are responsible for following each source's terms and
+limits. The captured pages in `tests/fixtures/` are small excerpts kept for
+testing; they belong to their publishers.
