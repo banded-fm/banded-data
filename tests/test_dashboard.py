@@ -55,13 +55,16 @@ def test_runs_are_recorded_even_when_they_fail(conn):
 
 def test_dashboard_page_and_trend(ledger_with_shows, tmp_path):
     conn = ledger_with_shows
-    runs.record(conn, "gemini", lambda: {"shows": 5, "specific": 2, "not_found": 3, "contextdev_balance": 49_000})
+    runs.record(conn, "gemini", lambda: {"shows": 5, "specific": 2, "not_found": 3, "contextdev_balance": 49_000,
+                                         "keenable_remaining": 98_000})
     conn.execute("INSERT INTO metric_snapshots VALUES ('2000-01-01T00:00:00+00:00', ?)",
                  (json.dumps({k: 1 for k in dashboard.HEADLINE}),))
     conn.commit()
     info = dashboard.collect(conn)
     assert info["data"]["deltas"]["week"]["concerts"] == 3          # 4 now, 1 in the old snapshot
     assert info["runs"]["contextdev"]["balance"] == 49_000
+    assert info["runs"]["keenable"]["remaining"] == 98_000 and info["runs"]["keenable"]["monthly"] == 100_000
+    assert info["runs"]["keenable"]["in_order"] and not info["runs"]["contextdev"]["in_order"]
     assert info["runs"]["last"]["gemini"]["stats"]["specific"] == 2
     levels = {a["level"] for a in info["alerts"]}
     assert "warning" in levels                                      # no backup recorded yet
@@ -261,3 +264,10 @@ def test_coverage_for_the_last_5_years(ledger_with_shows):
     assert info["data"]["coverage_recent"]["since"] == "2021-10-20"
     assert info["data"]["coverage_trend"][-1]["recent"]["history_held"] == [1, 3]   # 2021 cutoff: only mb-fw
     assert "Last 5 years" in dashboard.render(info)
+
+
+def test_keenable_alerts(ledger_with_shows):
+    conn = ledger_with_shows
+    runs.record(conn, "gemini", lambda: {"shows": 1, "keenable_remaining": 0})
+    info = dashboard.collect(conn)
+    assert any("Keenable's free searches for this month are spent" in a["text"] for a in info["alerts"])

@@ -78,7 +78,7 @@ Windows Task Scheduler.
    ```
 3. Load the artists and test one cycle by hand:
    ```bash
-   .venv/bin/concertdb seed          # downloads Banded's graph.db.gz (one time)
+   .venv/bin/concertdb seed          # downloads Banded's graph.db.gz from cdn.banded.fm (one time)
    .venv/bin/concertdb mb-load       # MusicBrainz names for matching (~1.5 min; README "MusicBrainz data")
    .venv/bin/concertdb prioritize "Osees" "Flat Worms"
    deploy/run.sh && tail -30 data/run.log

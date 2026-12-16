@@ -19,7 +19,7 @@ from . import state
 from .normalize import norm
 from .sources import setlistfm
 
-BAND_RELS = ("member_of", "former_member_of", "support_musician")
+BAND_RELS = ("member_of", "former_member_of", "support_musician", "member_discogs")   # member_discogs: a Discogs membership (Banded discogs_members.py)
 DEGREE_CAP = 12
 GROUP_BONUS = 1_000
 USER_PRIORITY = setlistfm.NO_CAP_PRIORITY   # also exempts the artist from the first-pass page cap
@@ -36,7 +36,7 @@ def _open_graph(path: Path) -> tuple[sqlite3.Connection, Path | None]:
     return sqlite3.connect(str(tmp)), tmp
 
 
-GRAPH_URL = "https://raw.githubusercontent.com/banded-fm/banded/main/public/graph.db.gz"
+GRAPH_URL = "https://cdn.banded.fm/graph.db.gz"   # Banded publishes it on R2; it isn't in Banded's git
 
 
 def _download(url: str) -> Path:
@@ -65,11 +65,22 @@ def seed_from_graph(conn: sqlite3.Connection, graph_path: str | Path) -> int:
 def _seed(conn: sqlite3.Connection, graph_path: Path) -> int:
     g, tmp = _open_graph(graph_path)
     try:
-        degree = dict(g.execute(
-            f"SELECT id, COUNT(*) FROM (SELECT source AS id FROM edges WHERE rel_type IN {BAND_RELS}"
-            f" UNION ALL SELECT target FROM edges WHERE rel_type IN {BAND_RELS}) GROUP BY id"
-        ).fetchall())
-        rows = g.execute("SELECT id, name, type FROM nodes WHERE type IN ('person', 'group')").fetchall()
+        if g.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rel_types'").fetchone():
+            # Banded's current format (December 2026): edges between artist numbers, with type codes
+            codes = f"(SELECT code FROM rel_types WHERE name IN {BAND_RELS})"
+            degree = dict(g.execute(
+                f"SELECT n.id, COUNT(*) FROM (SELECT source AS x FROM edges WHERE rel_type IN {codes}"
+                f" UNION ALL SELECT target FROM edges WHERE rel_type IN {codes}) e JOIN nodes n ON n.n = e.x"
+                " GROUP BY n.id").fetchall())
+        else:
+            degree = dict(g.execute(
+                f"SELECT id, COUNT(*) FROM (SELECT source AS id FROM edges WHERE rel_type IN {BAND_RELS}"
+                f" UNION ALL SELECT target FROM edges WHERE rel_type IN {BAND_RELS}) GROUP BY id"
+            ).fetchall())
+        # Only MusicBrainz artists: setlist.fm is asked by MBID, and a person only Discogs knows
+        # ("discogs:<id>") has none
+        rows = g.execute("SELECT id, name, type FROM nodes WHERE type IN ('person', 'group')"
+                         " AND id NOT LIKE 'discogs:%'").fetchall()
     finally:
         g.close()
         if tmp:

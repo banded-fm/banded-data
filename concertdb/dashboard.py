@@ -17,13 +17,14 @@ from . import db, export, review, runs, state, status
 from .sources import gemini, pollstar, setlistfm
 
 STEPS = ["setlistfm", "gemini", "pollstar", "capture", "backup", "misses"]
-USAGE_SOURCES = ["setlistfm", "gemini", "contextdev", "searxng", "firecrawl", "pollstar", "jsonld"]
+USAGE_SOURCES = ["setlistfm", "gemini", "keenable", "contextdev", "searxng", "firecrawl", "pollstar", "jsonld"]
 USAGE_DAYS = 14
 NEW_SHOW_DAYS = 30
 COVERAGE_TREND_DAYS = 31            # completeness history sent to the page (7- and 30-day views)
 YEARS_SHOWN = 30
 BACKUP_STALE_HOURS = 26
 CONTEXTDEV_START = 51_000           # the free credits context.dev gave us (for the balance chart)
+KEENABLE_MONTHLY = 100_000          # Keenable's free searches a month (reset monthly)
 # The process locks (cli._lock) a step runs under: Pollstar inside `run` or as its own process.
 STEP_LOCKS = {"pollstar": ("pollstar", "crawl"), "gemini": ("gemini",), "setlistfm": ("crawl",),
               "capture": ("crawl",), "backup": ("crawl",), "misses": ("crawl",)}
@@ -335,6 +336,18 @@ def run_metrics(conn: sqlite3.Connection) -> dict:
                        "days_left": round(bal[-1]["balance"] / per_day) if bal and per_day else None,
                        "cap_per_run": gemini.CONTEXTDEV_MAX_CREDITS}
 
+    kb = [{"at": x["finished_at"], "remaining": x["stats"]["keenable_remaining"]}
+          for x in recent if x["step"] == "gemini" and isinstance(x["stats"].get("keenable_remaining"), int)][::-1]
+    k_day = sum(r["usage"]["keenable"][-7:]) / 7
+    today = _now().date()
+    month_end = (today.replace(day=28) + timedelta(days=4)).replace(day=1)   # the first of next month
+    left = kb[-1]["remaining"] if kb else None
+    r["keenable"] = {"history": kb, "remaining": left, "monthly": KEENABLE_MONTHLY, "per_day_7d": round(k_day, 1),
+                     "days_left": round(left / k_day) if left is not None and k_day else None,
+                     "days_to_reset": (month_end - today).days, "cap_per_run": gemini.KEENABLE_MAX_SEARCHES,
+                     "in_order": "keenable" in gemini.SEARCH_ORDER}
+    r["contextdev"]["in_order"] = "contextdev" in gemini.SEARCH_ORDER
+
     last_ps = next((x for x in recent if x["step"] == "pollstar" and x["finished_at"]), None)
     r["pollstar"] = {"interval": pollstar.current_interval(conn),
                      "blocked_at": last_ps["finished_at"] if last_ps and last_ps["stats"].get("blocked") else None,
@@ -396,8 +409,15 @@ def alerts(d: dict, r: dict) -> list[dict]:
     if r["pollstar"]["blocked_at"]:
         out.append({"level": "warning", "text": "Last Pollstar run ended after repeated pushback",
                     "at": r["pollstar"]["blocked_at"]})
+    kb = r["keenable"]
+    if kb["remaining"] is not None and kb["remaining"] <= 0:
+        out.append({"level": "warning", "text": "Keenable's free searches for this month are spent: the Gemini step"
+                    f" falls back to SearXNG and Firecrawl until they reset in {kb['days_to_reset']} days"})
+    elif kb["days_left"] is not None and kb["days_left"] < kb["days_to_reset"]:
+        out.append({"level": "warning", "text": f"Keenable's free searches run out in about {kb['days_left']} days,"
+                    f" before they reset in {kb['days_to_reset']}"})
     cd = r["contextdev"]
-    if cd["days_left"] is not None and cd["days_left"] < 14:
+    if cd["in_order"] and cd["days_left"] is not None and cd["days_left"] < 14:
         out.append({"level": "warning", "text": f"context.dev credits run out in about {cd['days_left']} days"})
     to_review = sum(d["names_to_review"].values())
     if to_review:

@@ -2,7 +2,8 @@
 
 Gemini's own Google Search grounding isn't on the free tier for current
 models, so the searching is done here and Gemini (no tools) only reads text we
-fetched ourselves. Search goes, in SEARCH_ORDER, to context.dev's search API
+fetched ourselves. Search goes, in SEARCH_ORDER, to Keenable's search API (KEENABLE_KEY; its own index;
+100,000 free searches a month), context.dev's search API
 (CONTEXT_DEV_API_KEY; 2 credits a search with highlights: the passages of each
 result relevant to the query, which also reach Facebook event pages) and a local SearXNG (SEARXNG_URL; free;
 deploy/searxng.sh runs it), each until it stops answering or runs out, then to
@@ -33,6 +34,13 @@ Claims (source "gemini", weight 0.6):
 Budgets: spend what the providers allow, as fast as their per-minute limits
 allow. Every request is counted (and committed) before it is sent, so a crash
 can't hide spent quota.
+  - Keenable (usage source "keenable", in searches): searches KEENABLE_INTERVAL
+    apart (limit: 10 a second), at most KEENABLE_MAX_SEARCHES a run
+    (KEENABLE_MAX_SEARCHES). The free allowance is 100,000 a month; Keenable is
+    switched off for the run when it is spent (HTTP 402, credits_remaining 0) or
+    when a search would be paid for (usage.paid), and after 3 failures in a row.
+    Each result's snippet (the start of the page) stands in for a page we
+    can't fetch ourselves.
   - context.dev (usage source "contextdev", in credits): searches
     CONTEXTDEV_INTERVAL apart (free plan: 10 a minute, 2 at once), at most
     CONTEXTDEV_MAX_CREDITS a run (CONTEXT_DEV_MAX_CREDITS), with
@@ -88,12 +96,17 @@ PAGES = "gemini-pages"      # source name for page fetches (not archived)
 API = "https://generativelanguage.googleapis.com/v1beta"
 SEARCH_API = "https://api.firecrawl.dev/v2/search"
 SEARXNG = "searxng"         # usage source for SearXNG searches; responses archived here
+KEENABLE = "keenable"       # usage source for Keenable searches; responses archived here (snippets trimmed)
+KEENABLE_API = "https://api.keenable.ai/v1/search"
+KEENABLE_INTERVAL = 0.5     # its limit is 10 a second; Gemini, 4.5 s apart, is the pace anyway
+KEENABLE_MAX_SEARCHES = 3000   # per run (KEENABLE_MAX_SEARCHES): the free 100,000 a month is ~3,000 a day
+KEENABLE_ARCHIVE_SNIPPET = 300  # characters of each result's snippet kept in the archive
 CONTEXTDEV = "contextdev"   # usage source for context.dev credits; trimmed responses archived here
 CONTEXTDEV_API = "https://api.context.dev/v1/web/search"
 CONTEXTDEV_INTERVAL = 6.5   # free plan: 10 requests a minute
 CONTEXTDEV_MAX_CREDITS = 1500     # per run (CONTEXT_DEV_MAX_CREDITS); a night's run needs ~1,000-1,300
 CONTEXTDEV_HIGHLIGHT_CHARS = 2000   # highlights: the passages relevant to the query, +1 credit per 10 results
-SEARCH_ORDER = ("contextdev", "searxng")   # then Firecrawl; SEARCH_ORDER in .env changes it
+SEARCH_ORDER = ("keenable", "searxng")   # then Firecrawl; SEARCH_ORDER in .env changes it (e.g. add contextdev)
 SEARXNG_INTERVAL = 15.0     # between SearXNG searches: Google flagged "unusual traffic" after ~100
                             # searches a few seconds apart in an afternoon
 SEARXNG_MAX_FAILS = 3       # empty searches in a row (engines down) before falling back to Firecrawl
@@ -480,7 +493,9 @@ class Client:
                  key: str, search_key: str | None, model: str | None = None, models=None,
                  searxng_url: str | None = None, searxng_fetcher: Fetcher | None = None,
                  contextdev_key: str | None = None, contextdev_fetcher: Fetcher | None = None,
-                 search_order=SEARCH_ORDER, contextdev_max_credits: int = CONTEXTDEV_MAX_CREDITS):
+                 search_order=SEARCH_ORDER, contextdev_max_credits: int = CONTEXTDEV_MAX_CREDITS,
+                 keenable_key: str | None = None, keenable_fetcher: Fetcher | None = None,
+                 keenable_max_searches: int = KEENABLE_MAX_SEARCHES):
         self.fetcher = fetcher
         self.search_fetcher = search_fetcher
         self.page_fetcher = page_fetcher
@@ -494,6 +509,29 @@ class Client:
         self.contextdev_fetcher = contextdev_fetcher or search_fetcher
         self.search_order = tuple(search_order)
         self.contextdev_max_credits = contextdev_max_credits
+        self.keenable_headers = {"X-API-Key": keenable_key} if keenable_key else None
+        self.keenable_fetcher = keenable_fetcher or search_fetcher
+        self.keenable_max_searches = keenable_max_searches
+
+    @property
+    def has_keenable(self) -> bool:
+        return self.keenable_headers is not None
+
+    def keenable(self, query: str):
+        """Search; archived with each result's snippet cut to KEENABLE_ARCHIVE_SNIPPET characters."""
+        body = {"query": query}
+        resp = self.keenable_fetcher.post_json(KEENABLE, KEENABLE_API, body, headers=self.keenable_headers,
+                                               timeout=60, keep_raw=False)
+        if resp.status == 200:
+            try:
+                raw = resp.json()
+                for r in raw.get("results") or []:
+                    if isinstance(r.get("snippet"), str):
+                        r["snippet"] = r["snippet"][:KEENABLE_ARCHIVE_SNIPPET]
+                self.keenable_fetcher.archive(KEENABLE, KEENABLE_API, body, json.dumps(raw))
+            except (ValueError, AttributeError):
+                pass
+        return resp
 
     @property
     def has_contextdev(self) -> bool:
@@ -560,8 +598,9 @@ def client_from_env(data_dir, model: str | None = None, env=None) -> "Client":
         raise SystemExit("set GEMINI_API_KEY (get one at https://aistudio.google.com/apikey)")
     search_key, searxng_url = (env.get("FIRECRAWL_API_KEY") or "").strip() or None, env.get("SEARXNG_URL") or None
     contextdev_key = (env.get("CONTEXT_DEV_API_KEY") or "").strip() or None
-    if not (search_key or searxng_url or contextdev_key):
-        raise SystemExit("set CONTEXT_DEV_API_KEY, SEARXNG_URL (a local SearXNG: deploy/searxng.sh) and/or"
+    keenable_key = (env.get("KEENABLE_KEY") or env.get("KEENABLE_API_KEY") or "").strip() or None
+    if not (search_key or searxng_url or contextdev_key or keenable_key):
+        raise SystemExit("set KEENABLE_KEY, CONTEXT_DEV_API_KEY, SEARXNG_URL (a local SearXNG: deploy/searxng.sh) and/or"
                          " FIRECRAWL_API_KEY: Gemini reads the pages a search finds")
     order = [b.strip() for b in (env.get("SEARCH_ORDER") or ",".join(SEARCH_ORDER)).split(",") if b.strip()]
     return Client(Fetcher(data_dir, min_interval=MIN_INTERVAL),
@@ -571,7 +610,9 @@ def client_from_env(data_dir, model: str | None = None, env=None) -> "Client":
                   searxng_url=searxng_url, searxng_fetcher=Fetcher(data_dir, min_interval=SEARXNG_INTERVAL),
                   contextdev_key=contextdev_key, contextdev_fetcher=Fetcher(data_dir, min_interval=CONTEXTDEV_INTERVAL),
                   search_order=order,
-                  contextdev_max_credits=int(env.get("CONTEXT_DEV_MAX_CREDITS") or CONTEXTDEV_MAX_CREDITS))
+                  contextdev_max_credits=int(env.get("CONTEXT_DEV_MAX_CREDITS") or CONTEXTDEV_MAX_CREDITS),
+                  keenable_key=keenable_key, keenable_fetcher=Fetcher(data_dir, min_interval=KEENABLE_INTERVAL),
+                  keenable_max_searches=int(env.get("KEENABLE_MAX_SEARCHES") or KEENABLE_MAX_SEARCHES))
 
 
 def searxng_results(raw: dict) -> tuple[list[dict], list[str]]:
@@ -580,6 +621,19 @@ def searxng_results(raw: dict) -> tuple[list[dict], list[str]]:
                for x in raw.get("results") or [] if isinstance(x, dict) and x.get("url")]
     down = [e[0] for e in raw.get("unresponsive_engines") or [] if isinstance(e, list) and e]
     return results[:SEARCH_RESULTS], down
+
+
+def keenable_results(raw: dict) -> list[dict]:
+    """[{url, title, description, snippet}] from a Keenable search answer. snippet: the start of the page's
+    text as Keenable has it (markdown)."""
+    out = []
+    for x in raw.get("results") or []:
+        if not (isinstance(x, dict) and x.get("url")):
+            continue
+        snippet = x.get("snippet") if isinstance(x.get("snippet"), str) else ""
+        out.append({"url": x["url"], "title": x.get("title") or "",
+                    "description": x.get("description") or snippet[:300], "snippet": snippet})
+    return out[:SEARCH_RESULTS]
 
 
 def contextdev_results(raw: dict) -> list[dict]:
@@ -770,9 +824,12 @@ class Run:
         self.contextdev_on = getattr(client, "has_contextdev", False)
         self.contextdev_fails = 0
         self.contextdev_cap = getattr(client, "contextdev_max_credits", CONTEXTDEV_MAX_CREDITS)
+        self.keenable_on = getattr(client, "has_keenable", False)
+        self.keenable_fails = 0
+        self.keenable_cap = getattr(client, "keenable_max_searches", KEENABLE_MAX_SEARCHES)
         self.order = tuple(getattr(client, "search_order", SEARCH_ORDER))
         self.stats = {"model": ",".join(self.models), "calls_by_model": {}, "tokens_by_model": {},
-                      "tours": 0, "shows": 0, "searches": 0, "searxng": 0,
+                      "tours": 0, "shows": 0, "searches": 0, "searxng": 0, "keenable": 0,
                       "contextdev": 0, "contextdev_credits": 0, "credits": 0,
                       "pages": 0, "gemini_calls": 0, "tokens": 0, "specific": 0, "page_only": 0,
                       "not_found": 0, "festival": 0, "discovered": 0,
@@ -810,7 +867,7 @@ class Run:
     def can_afford(self, searches: int) -> bool:
         if self.calls_left() < 1:
             return False
-        return self.searxng_on or self.contextdev_on or (
+        return self.searxng_on or self.contextdev_on or self.keenable_on or (
             self.firecrawl_on and self.credits_left() >= searches * SEARCH_CREDITS)
 
     # requests
@@ -835,16 +892,21 @@ class Run:
             self.sleep(wait)
 
     def search(self, query: str) -> list[dict]:
-        """The first search in self.order that answers (context.dev, SearXNG), else Firecrawl."""
+        """The first search in self.order that answers (Keenable, context.dev, SearXNG), else Firecrawl."""
         searxng_failed = False
         for backend in self.order:
             results = None
+            if backend == "keenable" and self.keenable_on and self.stats["keenable"] >= self.keenable_cap:
+                self.keenable_on = False
+                self.log(f"  keenable: {self.stats['keenable']} searches this run (cap {self.keenable_cap}), switched off")
+            if backend == "keenable" and self.keenable_on:
+                results = self.search_keenable(query)
             if backend == "contextdev" and self.contextdev_on \
                     and self.stats["contextdev_credits"] + 2 > self.contextdev_cap:
                 self.contextdev_on = False
                 self.log(f"  context.dev: {self.stats['contextdev_credits']} credits spent this run"
                          f" (cap {self.contextdev_cap}), switched off")
-            if backend == "contextdev" and self.contextdev_on:
+            elif backend == "contextdev" and self.contextdev_on:
                 results = self.search_contextdev(query)
             elif backend == "searxng" and self.searxng_on:
                 results = self.search_searxng(query)
@@ -872,9 +934,57 @@ class Run:
     def searches_off(self) -> str:
         """Why each search is off, for the run's `stopped`."""
         return "; ".join([
+            "Keenable " + ("off" if getattr(self.client, "has_keenable", False) else "not set up"),
             "context.dev " + ("off" if getattr(self.client, "has_contextdev", False) else "not set up"),
             "SearXNG " + ("not answering" if getattr(self.client, "searxng_url", None) else "not set up"),
             "Firecrawl " + (self.firecrawl_off if getattr(self.client, "has_firecrawl", True) else "not set up")])
+
+    def search_keenable(self, query: str) -> list[dict] | None:
+        """Results, or None when Keenable failed. Out of free searches (HTTP 402 or credits_remaining 0), a
+        search it would charge for (usage.paid), or 3 failures in a row switch it off for the run."""
+        db.begin_write(self.conn)
+        state.record_usage(self.conn, KEENABLE, 1)
+        self.conn.commit()
+        self.stats["searches"] += 1
+        self.stats["keenable"] += 1
+        try:
+            resp = self.call(lambda: self.client.keenable(query), "Keenable")
+        except Stop as e:
+            resp, why = None, str(e)
+        except requests.RequestException as e:
+            resp, why = None, type(e).__name__
+        if resp is not None and resp.status in (401, 402, 403):
+            self.keenable_on = False
+            self.log(f"  keenable: HTTP {resp.status} {resp.text[:200]}; switched off for this run")
+            return None
+        raw = None
+        if resp is not None and resp.status == 200:
+            try:
+                raw = resp.json()
+            except ValueError:
+                why = "not JSON"
+        elif resp is not None:
+            why = f"HTTP {resp.status} {resp.text[:120]}"
+        if raw is None:
+            self.keenable_fails += 1
+            self.log(f"  keenable: {why}")
+            if self.keenable_fails >= 3:
+                self.keenable_on = False
+                self.log("  keenable: 3 failed searches in a row, switched off for this run")
+            return None
+        self.keenable_fails = 0
+        usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+        if isinstance(usage.get("credits_remaining"), int):
+            self.stats["keenable_remaining"] = usage["credits_remaining"]   # free searches left this month
+        if usage.get("paid") or (isinstance(usage.get("credits_remaining"), int) and usage["credits_remaining"] <= 0):
+            self.keenable_on = False      # never pay: the free allowance is what it's for
+            self.log("  keenable: free searches spent (or this one was paid for), switched off")
+        results = keenable_results(raw)
+        for r in results:
+            snippet = re.sub(r"\s+", " ", r.pop("snippet")).strip()
+            if snippet:     # used when we can't fetch the page ourselves
+                self.backup_text.setdefault(r["url"], snippet)
+        return results
 
     def search_contextdev(self, query: str) -> list[dict] | None:
         """Results (their page text kept as fetched pages), or None when context.dev

@@ -967,7 +967,7 @@ def test_contextdev_answers_are_archived_without_page_text(tmp_path):
 def test_search_order_from_env(tmp_path):
     env = {"GEMINI_API_KEY": "k", "CONTEXT_DEV_API_KEY": " c \n", "SEARXNG_URL": "http://127.0.0.1:8888"}
     c = gemini.client_from_env(tmp_path, env=env)
-    assert c.has_contextdev and c.search_order == ("contextdev", "searxng")
+    assert c.has_contextdev and not c.has_keenable and c.search_order == ("keenable", "searxng")
     c = gemini.client_from_env(tmp_path, env={**env, "SEARCH_ORDER": "searxng,contextdev"})
     assert c.search_order == ("searxng", "contextdev")
 
@@ -983,3 +983,114 @@ def test_contextdev_credit_cap_per_run(conn):
     assert stats["searxng"] == 1                            # the third search went to SearXNG
     assert gemini.client_from_env(__import__("pathlib").Path("."), env={
         "GEMINI_API_KEY": "k", "CONTEXT_DEV_API_KEY": "c", "CONTEXT_DEV_MAX_CREDITS": "300"}).contextdev_max_credits == 300
+
+
+# ------------------------------------------------------------------ Keenable
+
+class KeenClient(CtxClient):
+    """CtxClient plus Keenable: keen[substring] -> Response (or a list of them)."""
+    search_order = ("keenable", "contextdev", "searxng")
+
+    def __init__(self, answers, keen=None, **kw):
+        super().__init__(answers, **kw)
+        self.keen = keen or {}
+        self.keen_queries = []
+        self.has_keenable = True
+
+    def keenable(self, query):
+        self.keen_queries.append(query)
+        for k, v in self.keen.items():
+            if k in query:
+                if isinstance(v, list):
+                    v = v.pop(0) if len(v) > 1 else v[0]
+                return v
+        return ok(json.dumps({"results": [], "usage": {"credits_remaining": 99000, "paid": False}}))
+
+
+def keen(*results, remaining=99000, paid=False):
+    """A Keenable answer: (url, title, snippet) per result, in the shape of a real one (2026-12-16)."""
+    return ok(json.dumps({"query": "q", "mode": "pro", "results": [
+        {"title": t, "url": u, "description": "", "snippet": sn, "acquired_at": "2026-12-16T15:13:44Z"}
+        for u, t, sn in results],
+        "usage": {"sku": "search.pro", "amount": 1, "credits": 1, "paid": paid, "credits_remaining": remaining}}))
+
+
+def test_keenable_first(conn):
+    ty_tour(conn)
+    c = ty_client()
+    client = KeenClient(c.answers, keen={"tour support": keen((TOUR_URL, "Ty Segall Australian Tour", "Earth Tongue")),
+                                         '"The Metro" Sydney': keen((METRO_URL, "Ty Segall - The Metro", "Monday"))},
+                        pages=c.pages)
+    stats = gemini.ask(conn, client, **QUIET)
+    assert stats["specific"] == 3 and stats["keenable"] == 3 and stats["contextdev"] == 0 and stats["searxng"] == 0
+    assert client.ctx_queries == [] and client.queries == []
+    assert state.requests_today(conn, "keenable") == 3 and stats["keenable_remaining"] == 99000
+
+
+def test_keenable_snippet_stands_in_for_pages_we_cant_fetch(conn):
+    show = ty_show(conn, "2025-10-19", "Ferris Wheelers", "Dallas", OTHER, "Osees")
+    fb = "https://www.facebook.com/events/ferris-wheelers/osees-w-dmbq/1"
+    passage = "OSEES w/ DMBQ at Ferris Wheelers Backyard & BBQ, Sunday October 19, 2025. Doors 7pm."
+    answer_ = answer({"shows": [{"date": "2025-10-19", "headliner": "Osees", "openers": ["DMBQ"],
+                                 "show_specific_quote": passage, "url": fb}]})
+    client = KeenClient([answer_], keen={"Ferris Wheelers": keen((fb, "OSEES w/ DMBQ", passage))})
+    stats = gemini.ask(conn, client, **QUIET)
+    assert client.fetched == [fb] and stats["specific"] == 1
+    assert billing(conn, show)["DMBQ"][0] == "opener"
+
+
+def test_keenable_out_of_free_searches_hands_over(conn):
+    ty_tour(conn)
+    c = ty_client()
+    tour_md = gemini.page_text(TOUR_PAGE)
+    metro_md = gemini.page_text(METRO_PAGE)
+    spent = Response(402, '{"code": "insufficient_credits", "retryable": false}', None, None, None)
+    client = KeenClient(c.answers, keen={"Ty Segall": spent}, ctx={
+        "tour support": ctx((TOUR_URL, "Ty Segall Australian Tour", "Earth Tongue on all dates", tour_md)),
+        '"The Metro" Sydney': ctx((METRO_URL, "Ty Segall - The Metro", "Monday 2 March", metro_md))})
+    stats = gemini.ask(conn, client, **QUIET)
+    assert len(client.keen_queries) == 1 and stats["contextdev"] == 3 and stats["specific"] == 3
+
+
+def test_keenable_never_pays(conn):
+    ty_tour(conn)
+    c = ty_client()
+    tour_md = gemini.page_text(TOUR_PAGE)
+    metro_md = gemini.page_text(METRO_PAGE)
+    client = KeenClient(c.answers, keen={"Ty Segall": keen((TOUR_URL, "Ty Segall Australian Tour", ""), paid=True, remaining=0)},
+                        ctx={'"The Metro" Sydney': ctx((METRO_URL, "Ty Segall - The Metro", "Monday 2 March", metro_md)),
+                             "Ty Segall": ctx((TOUR_URL, "Ty Segall Australian Tour", "Earth Tongue on all dates", tour_md))},
+                        pages=c.pages)
+    stats = gemini.ask(conn, client, **QUIET)
+    assert len(client.keen_queries) == 1 and stats["keenable"] == 1         # switched off after the paid one
+
+
+def test_keenable_answers_are_archived_with_short_snippets(tmp_path):
+    import gzip
+    from concertdb.http import Fetcher
+
+    class FakeSession:
+        headers = {}
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            assert headers["X-API-Key"] == "keen-key" and url == gemini.KEENABLE_API
+
+            class R:
+                status_code, headers = 200, {}
+                text = keen((TOUR_URL, "Tour", "LOTS OF PAGE TEXT " * 100)).text
+            R.url = url
+            return R()
+
+    f = Fetcher(tmp_path, session=FakeSession())
+    client = gemini.Client(f, f, f, "g", None, keenable_key="keen-key")
+    assert client.has_keenable
+    resp = client.keenable("Ty Segall tour")
+    assert resp.text.count("LOTS OF PAGE TEXT") == 100                     # the caller gets it all
+    archived = gzip.open(next((tmp_path / "raw" / "keenable").glob("*.jsonl.gz")), "rt").read()
+    assert "Ty Segall tour" in archived and "keen-key" not in archived
+    assert archived.count("LOTS OF PAGE TEXT") < 20
+
+
+def test_keenable_key_and_cap_from_env(tmp_path):
+    c = gemini.client_from_env(tmp_path, env={"GEMINI_API_KEY": "k", "KEENABLE_KEY": " kk \n", "KEENABLE_MAX_SEARCHES": "50"})
+    assert c.has_keenable and c.keenable_headers == {"X-API-Key": "kk"} and c.keenable_max_searches == 50
