@@ -47,6 +47,27 @@ def test_seed_from_gzipped_graph(conn, tmp_path):
     assert conn.execute("SELECT degree FROM artists WHERE id = 'p1'").fetchone()[0] == 2
 
 
+def test_seed_from_current_graph_format(conn, tmp_path):
+    """Banded's graph since December 2026: edges between artist numbers with type codes, and Discogs people."""
+    g = tmp_path / "graph.db"
+    gc = sqlite3.connect(g)
+    gc.executescript("""
+        CREATE TABLE nodes (n INTEGER PRIMARY KEY, id TEXT, name TEXT, type TEXT);
+        CREATE TABLE rel_types (code INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE edges (source INTEGER, target INTEGER, rel_type INTEGER, count INTEGER);
+        INSERT INTO rel_types VALUES (0, 'member_of'), (3, 'collaborated_with'), (6, 'member_discogs');
+        INSERT INTO nodes VALUES (1, 'p1', 'Tim Hellman', 'person'), (2, 'g1', 'Osees', 'group'),
+                                 (3, 'g2', 'Flat Worms', 'group'), (4, 'discogs:5', 'Jon Modaff', 'person');
+        INSERT INTO edges VALUES (1, 2, 0, NULL), (1, 3, 0, NULL), (1, 3, 3, 4), (4, 2, 6, NULL);
+    """)
+    gc.commit()
+    gc.close()
+    assert seed.seed_from_graph(conn, g) == 3                       # the Discogs person isn't seeded
+    deg = dict(conn.execute("SELECT id, degree FROM artists").fetchall())
+    assert deg == {"p1": 2, "g1": 2, "g2": 1}                       # band links (Discogs ones too), not credits
+    assert "artist:discogs:5" not in [r["key"] for r in state.due(conn, "setlistfm")]
+
+
 def test_cli_add_show_and_export(tmp_path, capsys):
     dbp = str(tmp_path / "ledger.sqlite")
     cli.main(["--db", dbp, "add-show", "--date", "2026-09-17", "--venue", "Zebulon",

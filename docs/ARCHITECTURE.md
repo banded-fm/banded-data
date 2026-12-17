@@ -299,8 +299,8 @@ first, then the most recent shows (pages about them are easiest to find).
 Gemini's own Google Search grounding isn't on the free tier for current models,
 so the search is done here and Gemini (`gemini-3.5-flash-lite`, then
 `gemini-3.1-flash-lite`; no tools) only reads text we fetched. Search goes, in `SEARCH_ORDER` (default
-`contextdev,searxng`), to context.dev's search API and a local SearXNG, each
-while it answers, then to Firecrawl's search API.
+`keenable,searxng`; `contextdev` can be added), to Keenable's search API, a local SearXNG and
+context.dev's search API, each while it answers, then to Firecrawl's search API.
 Work goes a tour at a time:
 
 1. The most urgent due show, plus the same artist's other due shows that chain
@@ -377,7 +377,18 @@ Budgets: a run spends whatever the providers allow, as fast as their
 per-minute limits allow; each request is counted (and committed) before it is
 sent.
 
-- context.dev (`usage` source `contextdev`, in credits): a 10-result search
+- Keenable (`usage` source `keenable`, in searches; `KEENABLE_KEY`): a search API on its own
+  index (100B+ documents), free for 100,000 searches a month, 10 a second (searches go
+  0.5 s apart; Gemini, 4.5 s apart, sets the pace). At most 3,000 a run
+  (`KEENABLE_MAX_SEARCHES`), the free month spread over the days. Each result has a
+  snippet (the start of the page as Keenable has it), which stands in for a page we
+  can't fetch ourselves; the archive keeps the answer with snippets cut to 300
+  characters. It never pays: out of free searches (HTTP 402, `credits_remaining` 0),
+  a search it says was paid for (`usage.paid`), or 3 failures in a row switch it off
+  for the run. On the Ty Segall Gold Coast case it found both openers (Earth Tongue,
+  Speeding Vehicle) with one search and one Gemini call (December 2026).
+- context.dev (`usage` source `contextdev`, in credits; not in the default order since its
+  free credits ran out in December 2026): a 10-result search
   costs 1 credit, plus 1 for highlights (the passages relevant to the query),
   so 2 (recorded from `key_metadata.credits_consumed`); full page text would
   be +1 per result, so it isn't asked for. 6.5 s apart (free plan: 10 a

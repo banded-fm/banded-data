@@ -17,7 +17,7 @@ came from:
 | Pollstar | Upcoming shows with headliner/support flags, saved before they disappear (past dates aren't public) | ✅ `concertdb pollstar-add` / `pollstar` |
 | Concert Archives (concertarchives.org) | Fan-logged past shows with full lineups, often older and smaller shows | planned (checking terms first) |
 | Wayback Machine | Archived venue calendars for past years | planned |
-| Web search + Gemini | Fills specific gaps (a known show with no opener listed), a tour at a time: web search (context.dev, a local SearXNG, then Firecrawl) finds pages, Gemini reads them, answers are checked against the pages; also adds tour dates the ledger lacks | ✅ `concertdb gemini` |
+| Web search + Gemini | Fills specific gaps (a known show with no opener listed), a tour at a time: web search (Keenable, a local SearXNG, then Firecrawl; context.dev optional) finds pages, Gemini reads them, answers are checked against the pages; also adds tour dates the ledger lacks | ✅ `concertdb gemini` |
 | Bandsintown | Past events with lineups (needs an `app_id`) | planned |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works and
@@ -33,7 +33,7 @@ cp .env.example .env        # add your setlist.fm key and R2 credentials
 set -a; . ./.env; set +a
 
 # Load every artist from Banded's graph (~76k, a few seconds;
-# downloads graph.db.gz from GitHub, or pass --graph <path>). A one-time seed:
+# downloads Banded's published graph.db.gz from cdn.banded.fm, or pass --graph <path>). A one-time seed:
 # nothing reads the graph afterwards.
 .venv/bin/concertdb seed
 
@@ -102,9 +102,9 @@ concertdb run
 # or the due work runs out. Runs next to `run`; `run` then skips Pollstar.
 concertdb pollstar
 
-# Find openers of past shows with only one act listed: web search (context.dev,
-# a local SearXNG via deploy/searxng.sh, then Firecrawl) + Gemini, a tour at a time
-# (needs GEMINI_API_KEY and one of CONTEXT_DEV_API_KEY, SEARXNG_URL, FIRECRAWL_API_KEY; 500 calls a day
+# Find openers of past shows with only one act listed: web search (Keenable,
+# a local SearXNG via deploy/searxng.sh, then Firecrawl; context.dev if in SEARCH_ORDER) + Gemini, a tour at a time
+# (needs GEMINI_API_KEY and one of KEENABLE_KEY, CONTEXT_DEV_API_KEY, SEARXNG_URL, FIRECRAWL_API_KEY; 500 calls a day
 # on each of GEMINI_MODELS in turn, then stops;
 # can run while `concertdb run` is running; GEMINI_MAX_ACTS / --max-acts widens it)
 concertdb gemini

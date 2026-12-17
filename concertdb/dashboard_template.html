@@ -516,7 +516,7 @@ const DATA = /*DATA*/null;
 
   el("h3", {style: "margin:20px 0 8px"}, app, "Requests per day");
   const g4 = el("div", {class: "grid cols3"}, app);
-  const NAMES = {setlistfm: "setlist.fm", gemini: "Gemini calls", contextdev: "context.dev credits", searxng: "SearXNG searches",
+  const NAMES = {setlistfm: "setlist.fm", gemini: "Gemini calls", keenable: "Keenable searches", contextdev: "context.dev credits", searxng: "SearXNG searches",
                  firecrawl: "Firecrawl credits", pollstar: "Pollstar", jsonld: "Watched pages"};
   const gm = r.gemini_models;
   const MODEL_COLORS = ["--s1", "--s2", "--s3", "--s4"];
@@ -564,11 +564,20 @@ const DATA = /*DATA*/null;
     {label: "New shows", n: 1, f: x => fmt(x.discovered)}], gm.week, true);
 
   const g6 = el("div", {class: "grid cols2", style: "margin-top:12px"}, app);
+  c = card(g6, "Keenable: free searches left this month", " ");
+  const kb = r.keenable;
+  c.querySelector(".sub").textContent = kb.remaining == null ? "Nothing recorded yet (it comes with each search)." :
+    `${fmt(kb.remaining)} of ${fmt(kb.monthly)} left · ${fmt(kb.per_day_7d)} a day over the last week` +
+    (kb.days_left != null ? ` · enough for about ${fmt(kb.days_left)} days` : "") +
+    ` · resets in ${fmt(kb.days_to_reset)} days · cap ${fmt(kb.cap_per_run)} a run` + (kb.in_order ? "" : " · not in the search order");
+  line(c, kb.history.map(h => ({at: h.at, v: h.remaining})), {unit: "searches left", label: "Keenable free searches left"});
+
   c = card(g6, "context.dev credits left", " ");
   const cd = r.contextdev;
   c.querySelector(".sub").textContent = cd.balance == null ? "No balance recorded yet (it comes with each search)." :
     `${fmt(cd.balance)} of ${fmt(cd.start)} left · ${fmt(cd.per_day_7d)} a day over the last week` +
-    (cd.days_left != null ? ` · runs out in about ${fmt(cd.days_left)} days` : "") + ` · cap ${fmt(cd.cap_per_run)} a run`;
+    (cd.days_left != null ? ` · runs out in about ${fmt(cd.days_left)} days` : "") + ` · cap ${fmt(cd.cap_per_run)} a run` +
+    (cd.in_order ? "" : " · not in the search order (add contextdev to SEARCH_ORDER)");
   line(c, cd.history.map(h => ({at: h.at, v: h.balance})), {unit: "credits left", label: "context.dev balance"});
 
   c = card(g6, "setlist.fm: new setlists per run", "");
