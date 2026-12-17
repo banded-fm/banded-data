@@ -332,6 +332,29 @@ Work goes a tour at a time:
    named in the quote or at the top of the page; within the tour's dates ± 14
    days; and the artist has no show that date (or a day off in the same city).
    Claim key `found:<artist>:<date>`, `extra.check` = `discovered`.
+   One the ledger has and that is still waiting for this step (another
+   tour's: a later leg, or the same tour split at 12 shows) is answered now
+   instead (`answered_ahead` in the run's stats, and `extra.answered_ahead` on its
+   claims): when its quote is on a
+   fetched page, names the show and its date and every opener (as in 4, with
+   the date required); anything weaker leaves it for its own turn. Measured on
+   the 17 December 2026 run: of 6,725 shows Gemini listed beyond the tour, 1,112
+   were waiting, 158 with openers, all searched for and asked about again later
+   before this. A search already made in a run (a long tour's tour query, split
+   in two) is answered from the run's earlier results (`searches_reused`; 36 of
+   1,130 that night). The first run with this (18 December) answered 80 shows
+   ahead and took shows per Gemini call from 1.24 to 1.41.
+
+   An artist's own list of past shows (a Songkick gigography, a JamBase tour
+   history, a Concert Archives band page, concerts50, concertful and
+   whativeheard artist pages; `ARTIST_LISTING`) writes every show
+   from that artist's side ("Biird with Ed Sheeran", whoever headlined), and
+   Gemini reads the page's artist as the headliner. So when a show's quote comes
+   from such a list and doesn't itself say who supported whom ("support",
+   "special guest", "w/s/g", "opening", ...), its acts are stored as playing together:
+   role `unknown`, no position, `extra.roles` = `artist listing` (`roles_unknown`
+   in the run's stats). The show still counts as done; another source's roles
+   (setlist.fm, Pollstar, a venue page) decide the billing.
 7. Odd act names are kept, never dropped (a wrong name can be recategorised
    later; a dropped act is lost). A name cut short on the page ("The Blind
    Shak...") becomes the one full name on the fetched pages that starts with
