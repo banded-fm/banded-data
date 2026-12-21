@@ -1094,3 +1094,104 @@ def test_keenable_answers_are_archived_with_short_snippets(tmp_path):
 def test_keenable_key_and_cap_from_env(tmp_path):
     c = gemini.client_from_env(tmp_path, env={"GEMINI_API_KEY": "k", "KEENABLE_KEY": " kk \n", "KEENABLE_MAX_SEARCHES": "50"})
     assert c.has_keenable and c.keenable_headers == {"X-API-Key": "kk"} and c.keenable_max_searches == 50
+
+
+# ------------------------------------------------------------------ reuse
+
+def test_another_tours_waiting_show_is_answered_ahead(conn):
+    """A show of the same artist outside this tour (a later leg), still waiting: the tour's answer
+    names it with its openers in a quote on a fetched page, so it is stored now, not asked about later."""
+    gold, bris, metro = ty_tour(conn)
+    # An earlier leg (the run goes most recent first, so this one waits for its own turn)
+    later = ty_show(conn, "2025-12-05", "The Croxton", "Melbourne")
+    client = ty_client()
+    a = json.loads(json.loads(client.answers[0].text)["candidates"][0]["content"]["parts"][0]["text"])
+    quote = "Friday 5 December 2025 – The Croxton, Melbourne w/ Earth Tongue"
+    a["other_shows"] = [{"date": "2025-12-05", "venue": "The Croxton", "city": "Melbourne", "country": "Australia",
+                         "headliner": "Ty Segall", "openers": ["Earth Tongue"], "festival": False,
+                         "quote": quote, "url": TOUR_URL}]
+    client.answers[0] = answer(a)
+    client.pages[TOUR_URL] = client.pages[TOUR_URL] + "<p>" + quote + "</p>"
+    stats = gemini.ask(conn, client, **QUIET)
+    assert stats["answered_ahead"] == 1
+    assert billing(conn, later)["Earth Tongue"][0] == "opener"
+    assert outcomes(conn)[f"show:{later}"] == "specific"
+    marked = [json.loads(r[0]).get("answered_ahead") for r in conn.execute(
+        "SELECT extra FROM claims WHERE source = 'gemini' AND show_id = ?", (later,))]
+    assert marked and all(marked)
+    assert not any(json.loads(r[0]).get("answered_ahead") for r in conn.execute(
+        "SELECT extra FROM claims WHERE source = 'gemini' AND show_id != ?", (later,)))
+    assert stats["discovered"] == 0
+
+
+def test_a_weak_quote_does_not_answer_ahead(conn):
+    ty_tour(conn)
+    later = ty_show(conn, "2025-12-05", "The Croxton", "Melbourne")
+    client = ty_client()
+    a = json.loads(json.loads(client.answers[0].text)["candidates"][0]["content"]["parts"][0]["text"])
+    quote = "Friday 5 December 2025 – The Croxton, Melbourne"     # no opener in it
+    a["other_shows"] = [{"date": "2025-12-05", "venue": "The Croxton", "city": "Melbourne", "country": "Australia",
+                         "headliner": "Ty Segall", "openers": ["Earth Tongue"], "festival": False,
+                         "quote": quote, "url": TOUR_URL}]
+    client.answers[0] = answer(a)
+    client.pages[TOUR_URL] = client.pages[TOUR_URL] + "<p>" + quote + "</p>"
+    stats = gemini.ask(conn, client, max_requests=4, **QUIET)
+    assert stats["answered_ahead"] == 0 and "Earth Tongue" not in billing(conn, later)
+
+
+def test_a_search_is_not_made_twice_in_a_run(conn):
+    client = KeenClient([], keen={"Ty Segall": keen((TOUR_URL, "Ty Segall Australian Tour", "Earth Tongue"))})
+    run = gemini.Run(conn, client, None, None, None, 1, lambda *_: None)
+    first = run.search("Ty Segall Australia 2026 tour support")
+    again = run.search("Ty Segall Australia 2026 tour support")
+    assert first == again and len(client.keen_queries) == 1
+    assert run.stats["searches"] == 1 and run.stats["searches_reused"] == 1
+
+
+# ------------------------------------------------------------------ an artist's list of past shows
+
+GIG_URL = "https://www.songkick.com/artists/123-ty-segall/gigography"
+
+
+def test_an_artists_list_of_past_shows_does_not_say_who_headlined():
+    gig = "https://songkick.com/artists/10357976-biird/gigography"
+    assert gemini.billing_unknown(gig, "Friday 16 January 2026 Biird with Ed Sheeran Go Media Stadium")
+    assert gemini.billing_unknown("https://jambase.com/band/tesni/tour-history", "Jan 31 2026 Sinead Una")
+    assert gemini.billing_unknown("https://concertarchives.org/bands/franky-rizardo?date=past", "Carl Cox")
+    assert gemini.billing_unknown("https://concerts50.com/artists/habak-tour-dates-usa/past-concerts", "Necrot and Habak")
+    assert gemini.billing_unknown("https://concertful.com/tour/fontaines-dc/past?page=2", "Fontaines DC with Jadu Heart")
+    assert gemini.billing_unknown("https://whativeheard.com/artist/ricky-montgomery", "2022-09-11 - Washington's · Overtime")
+    assert not gemini.billing_unknown("https://concerts50.com/artists/king-falcon-tour-dates-usa/past-concerts",
+                                      "May 8 2025 KING FALCON w/s/g Professional Victims")
+    # The quote says who supported whom, or the page is about the one show.
+    assert not gemini.billing_unknown(gig, "Ed Sheeran with special guest Biird, 16 January 2026")
+    assert not gemini.billing_unknown(gig, "Dermot Henry plays Zerox, with support from TESNI.")
+    assert not gemini.billing_unknown("https://detour.songkick.com/concerts/42301820-talisk", "Talisk with Riley Catherall")
+    assert not gemini.billing_unknown(TOUR_URL, "THU 26 FEB w/ Earth Tongue")
+
+
+def gig_client():
+    tour = json.loads(json.dumps(TOUR_ANSWER).replace(TOUR_URL, GIG_URL))
+    return FakeClient(
+        [answer(tour), answer(METRO_ANSWER)],
+        searches={"tour support": web((GIG_URL, "Ty Segall Concert & Tour History", "Earth Tongue")),
+                  '"The Metro" Sydney': web((METRO_URL, "Ty Segall - The Metro", "Monday 2 March"))},
+        pages={GIG_URL: TOUR_PAGE, METRO_URL: METRO_PAGE})
+
+
+def test_acts_from_an_artists_list_of_past_shows_are_stored_without_roles(conn):
+    gold, bris, metro = ty_tour(conn)
+    stats = gemini.ask(conn, gig_client(), **QUIET)
+    # Who played is kept; who headlined isn't (the list writes every show from Ty Segall's side).
+    assert billing(conn, gold) == {"Ty Segall": ("unknown", 0.0), "Earth Tongue": ("unknown", 0.0),
+                                   "Speeding Vehicle": ("unknown", 0.0)}
+    assert outcomes(conn)[f"show:{gold}"] == "specific"
+    extra = [json.loads(r[0]) for r in conn.execute(
+        "SELECT extra FROM claims WHERE source = 'gemini' AND show_id = ?", (gold,))]
+    assert extra and all(e["roles"] == "artist listing" for e in extra)
+    # The Metro's own page says "Support from": its roles stand.
+    assert billing(conn, metro)["R.M.F.C."][0] == "opener"
+    # A show the list adds: no roles either.
+    new = conn.execute("SELECT id FROM shows WHERE date = '2026-02-28'").fetchone()["id"]
+    assert {role for role, _ in billing(conn, new).values()} == {"unknown"}
+    assert stats["roles_unknown"] == 3          # the Gold Coast, Brisbane and the added show

@@ -543,7 +543,9 @@ const DATA = /*DATA*/null;
   const gr = r.gemini_runs.map(x => ({label: x.started_at, ...x.stats}));
   columns(c, gr, OUT, {ticks: 6, xfmt: l => new Date(l).toLocaleDateString(undefined, {month: "numeric", day: "numeric"}), tfmt: when, label: "Gemini outcomes per run", empty: "no runs recorded yet"});
   table(c, [{label: "Run", f: x => when(x.label)}, ...OUT.map(o => ({label: o.label, n: 1, f: x => fmt(x[o.key])})),
-    {label: "New shows", n: 1, f: x => fmt(x.discovered)}, {label: "Names fixed / flagged", n: 1, f: x => `${fmt(x.names_completed)} / ${fmt(x.names_flagged)}`},
+    {label: "New shows", n: 1, f: x => fmt(x.discovered)},
+    {label: "Answered ahead", n: 1, f: x => fmt(x.answered_ahead)}, {label: "Searches reused", n: 1, f: x => fmt(x.searches_reused)}, {label: "Roles unknown", n: 1, f: x => fmt(x.roles_unknown)},
+    {label: "Names fixed / flagged", n: 1, f: x => `${fmt(x.names_completed)} / ${fmt(x.names_flagged)}`},
     {label: "Tokens", n: 1, f: x => compact(x.tokens)},
     {label: "Calls by model", f: x => Object.entries(x.calls_by_model || {}).map(([m, n]) => `${m.replace("gemini-", "")}: ${fmt(n)}`).join(", ")}, {label: "Stopped", f: x => x.stopped || ""}], gr.slice().reverse());
 

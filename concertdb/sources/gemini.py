@@ -22,9 +22,13 @@ Firecrawl's search API. Work goes by tour, not show:
      show (venue, city or date) and contains every opener. A support act
      announced for "all dates" isn't proof for every date, so a show that isn't
      done gets its own search and Gemini call (at most MAX_FALLBACKS per tour).
-  5. Shows of the same artist that the pages list but the ledger lacks
-     (`other_shows`) are added when their quote is on a fetched page and names
-     the venue and the date, inside the tour's dates +- DISCOVER_DAYS.
+  5. Shows of the same artist that the pages list beyond the tour (`other_shows`):
+     one the ledger lacks is added when its quote is on a fetched page and names
+     the venue and the date, inside the tour's dates +- DISCOVER_DAYS; one the
+     ledger has that is still waiting for this step (another tour's) is answered
+     now when its quote holds up as in 4 (names the show, its date and every
+     opener), so it isn't searched for and asked about again ("answered_ahead").
+  A search already made this run isn't made again: its results are reused.
 
 Claims (source "gemini", weight 0.6):
   act in a show-specific quote found on a page   CONF_SPECIFIC  check "specific"
@@ -143,6 +147,18 @@ YEAR_CONTEXT_CHARS = 1500   # a listing without a year: the nearest year this fa
 NEAR_CHARS = 400            # "page" evidence: the act this close to the artist or the show's date
 HANDLE_SUFFIXES = ("band", "music", "official")   # @flatwormsband -> Flat Worms
 MAX_OPENERS = 6             # more support acts than this is a festival lineup, not one bill
+# An artist's own list of past shows (a Songkick gigography, a JamBase tour history, a Concert
+# Archives band page) writes every show from that artist's side, "Biird with Ed Sheeran", whoever
+# headlined. Unless the quote itself says who supported whom, its acts are stored as playing the
+# show together, with no headliner or opener ("unknown", like most setlist.fm nights).
+ARTIST_LISTING = re.compile(
+    r"songkick\.com/artists/[^/?#]+/(?:gigography|calendar)|jambase\.com/band/[^/?#]+/tour-history"
+    r"|concertarchives\.org/bands/|setlist\.fm/stats/|bandsintown\.com/a/[^?#]*past"
+    r"|concerts50\.com/artists/[^/?#]+/past-concerts|concertful\.com/tour/[^/?#]+/past|whativeheard\.com/artist/",
+    re.I)
+BILLING_WORDS = re.compile(
+    r"\b(?:support(?:ed|ing)?|special guests?|opening|openers?|opens? for|warm(?:ing)?[ -]?up|headlin\w*)\b"
+    r"|(?<!\w)w/\s?s\.?/?\s?g\b", re.I)                 # "w/s/g": with special guest
 TRANSIENT = (500, 502, 503, 504)   # "overloaded": waited out like a per-minute 429
 TRANSIENT_WAIT = 30
 NOT_FOUND_MIN_DAYS = 90     # tour-wide evidence only: asked again after 90, 180, then 365 days
@@ -434,6 +450,12 @@ DESCRIPTION = re.compile(
     r"\b(special guests?|surprise guests?|guests? tba|tba|tbc|tbd|and (many )?more|\+ ?more|and friends|"
     r"various artists|local (bands?|acts?|support|openers?)|support acts?|students|groups from)\b", re.I)
 MAX_NAME_WORDS = 6
+
+
+def billing_unknown(url: str | None, quote: str | None) -> bool:
+    """The roles can't be trusted: the source is an artist's list of past shows and the quote
+    doesn't say who supported whom."""
+    return bool(url and ARTIST_LISTING.search(url)) and not (quote and BILLING_WORDS.search(quote))
 
 
 def complete_name(name: str, texts: list[dict]) -> str | None:
@@ -833,9 +855,12 @@ class Run:
                       "contextdev": 0, "contextdev_credits": 0, "credits": 0,
                       "pages": 0, "gemini_calls": 0, "tokens": 0, "specific": 0, "page_only": 0,
                       "not_found": 0, "festival": 0, "discovered": 0,
-                      "names_completed": 0, "names_flagged": 0, "skipped": 0, "errors": 0, "stopped": None}
+                      "names_completed": 0, "names_flagged": 0, "skipped": 0, "errors": 0, "stopped": None,
+                      "answered_ahead": 0, "searches_reused": 0, "roles_unknown": 0}
         self.pages: dict[str, dict] = {}      # url -> {"url", "text", "words"}; fetched once per run
         self.backup_text: dict[str, str] = {}  # url -> the search's passages from it, if fetching fails
+        self.search_cache: dict[str, list[dict]] = {}   # query -> its results, this run
+        self.answered: set[int] = set()       # shows answered ahead from another tour's answer
         self.sleep = time.sleep
 
     # budgets
@@ -892,6 +917,16 @@ class Run:
             self.sleep(wait)
 
     def search(self, query: str) -> list[dict]:
+        """Results for the query: from this run's earlier search for it (a long tour split in two
+        asks the same tour query), else from the backends (_search)."""
+        if query in self.search_cache:
+            self.stats["searches_reused"] += 1
+            return [dict(x) for x in self.search_cache[query]]
+        results = self._search(query)
+        self.search_cache[query] = [dict(x) for x in results]
+        return results
+
+    def _search(self, query: str) -> list[dict]:
         """The first search in self.order that answers (Keenable, context.dev, SearXNG), else Firecrawl."""
         searxng_failed = False
         for backend in self.order:
@@ -1244,6 +1279,10 @@ class Run:
                     out["dropped"].append(name)
         if not any(role == "opener" for _, role, *_ in out["acts"]):
             out["acts"] = []
+        # From an artist's list of past shows: who played, but not who headlined.
+        unbilled = specific and billing_unknown(src["url"], ans["quote"])
+        out["acts"] = [(n, "unknown", None, c, u) if unbilled or billing_unknown(u, None) else (n, r, p, c, u)
+                       for n, r, p, c, u in out["acts"]]
         out["specific"] = specific
         out["festival"] = ans["festival"] or len(ans["openers"]) > MAX_OPENERS
         out["quote"] = ans["quote"] if specific else None
@@ -1256,7 +1295,8 @@ class Run:
         state.save_cursor(self.conn, SOURCE, key, {"outcome": outcome, "model": self.model,
                                                    "prompt_version": PROMPT_VERSION})
 
-    def store(self, show: dict, r: dict, texts: list[dict] | None = None) -> None:
+    def store(self, show: dict, r: dict, texts: list[dict] | None = None, mark: dict | None = None) -> None:
+        """mark: added to each claim's extra (answer_ahead's {"answered_ahead": True})."""
         key = f"show:{show['id']}"
         self.stats["shows"] += 1
         if r["dropped"]:
@@ -1274,13 +1314,17 @@ class Run:
             conf = CONF_SPECIFIC if check == "specific" else CONF_PAGE
             extra = {"model": self.model, "prompt_version": PROMPT_VERSION, "check": check,
                      **({"festival": True} if r["festival"] else {}),
+                     **({"roles": "artist listing"} if role == "unknown" else {}),
                      **({"quote": r["quote"][:500]} if check == "specific" and r["quote"] else {})}
             aid, flags = (show["lead_id"], {}) if norm(name) == norm(show["lead"]) else \
                 self.checked_name(name, texts or [])
             extra.update(flags)
+            extra.update(mark or {})
             ledger.add_claim(self.conn, show["id"], aid, SOURCE, key, role=role, confidence=conf,
                              position=pos, url=url, extra=extra, resolve=False)
         ledger.resolve_show(self.conn, show["id"])     # a festival flag on a claim marks the show
+        if all(role == "unknown" for _, role, *_ in r["acts"]):
+            self.stats["roles_unknown"] += 1
         if r["festival"]:   # a lineup: kept as a data point, not an opened-for; not asked again
             state.postpone(self.conn, SOURCE, key, DONE_DAYS)
             self.outcome(key, "festival")
@@ -1297,6 +1341,35 @@ class Run:
         self.log(f"    {show['date']} {show['venue']}: "
                  + ", ".join(f"{n} ({role}, {check})" for n, role, _, check, _ in r["acts"]))
 
+    def waiting_show(self, lead_id: str, day: str, tour: list[dict]) -> dict | None:
+        """The artist's show on that day that is still waiting for this step (not in this tour)."""
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        in_tour = {s["id"] for s in tour}
+        for r in self.conn.execute(
+                "SELECT DISTINCT s.id FROM shows s JOIN billings b ON b.show_id = s.id"
+                " JOIN crawl_state cs ON cs.source = ? AND cs.key = 'show:' || s.id"
+                " WHERE b.artist_id = ? AND s.date = ? AND cs.next_due <= ?", (SOURCE, lead_id, day, now)):
+            if r["id"] in in_tour or r["id"] in self.answered:
+                continue
+            s = _show(self.conn, r["id"])
+            if _qualifies(s, self.max_acts) and s["lead_id"] == lead_id:
+                s["need_date"] = True       # the quote has to name its date, not just the venue
+                return s
+        return None
+
+    def answer_ahead(self, show: dict, o: dict, texts: list[dict]) -> bool:
+        """Store another tour's waiting show from this answer, when the quote names it and every opener
+        (as judge() requires of a tour's own shows). Anything weaker leaves it for its own turn."""
+        ans = {"headliner": o["headliner"], "openers": o["openers"], "festival": o["festival"],
+               "quote": o["quote"], "url": o["url"]}
+        r = self.judge(show, ans, texts)
+        if not (r["specific"] and r["acts"]):
+            return False
+        self.answered.add(show["id"])
+        self.store(show, r, texts, mark={"answered_ahead": True})     # findable later, for checking
+        self.stats["answered_ahead"] += 1
+        return True
+
     def discover(self, tour: list[dict], others: list[dict], texts: list[dict]) -> None:
         """Add the artist's shows that the pages list but the ledger lacks."""
         lead_id, artist = tour[0]["lead_id"], tour[0]["lead"]
@@ -1309,7 +1382,7 @@ class Run:
                 d = date.fromisoformat(o["date"])
             except ValueError:
                 continue
-            if not lo <= d <= hi or (o["date"], norm(o["venue"])) in seen:
+            if (o["date"], norm(o["venue"])) in seen:
                 continue
             if norm(o["venue"]) in (norm(o["city"]), norm(o["country"])):
                 continue                                # a tour listing by city: no venue to file it under
@@ -1332,6 +1405,12 @@ class Run:
             if not (mentions(qwords, artist) or mentions(_padded(src.get("text", "")[:300]), artist)
                     or ("text" not in src and mentions(src["words"], artist))):
                 continue
+            known = self.waiting_show(lead_id, o["date"], tour)
+            if known:
+                self.answer_ahead(known, o, texts)
+                continue
+            if not lo <= d <= hi:
+                continue
             # Known already: the artist on that date anywhere, or a day off in the same city
             # (some sources date a late show to the next day).
             near = self.conn.execute(
@@ -1346,6 +1425,9 @@ class Run:
             native = f"found:{lead_id}:{o['date']}"
             headliner = o["headliner"] or artist
             acts = [(headliner, "headliner")] + [(x, "opener") for x in o["openers"] if norm(x) != norm(headliner)]
+            unbilled = billing_unknown(src["url"], o["quote"])
+            if unbilled:                                # an artist's list of past shows: no roles
+                acts = [(n, "unknown") for n, _ in acts]
             if not any(norm(n) == norm(artist) for n, _ in acts):
                 acts.append((artist, "unknown"))
             show_id = ledger.find_or_create_show(self.conn, o["date"], vid, {lead_id}, SOURCE, native)
@@ -1361,11 +1443,13 @@ class Run:
                                  extra={"model": self.model, "prompt_version": PROMPT_VERSION,
                                         "check": "discovered", "quote": o["quote"][:500],
                                         **({"festival": True} if o["festival"] or len(o["openers"]) > MAX_OPENERS
-                                           else {}), **flags},
+                                           else {}), **({"roles": "artist listing"} if unbilled else {}), **flags},
                                  resolve=False)
                 stored.append(f"{name} ({role})")
             ledger.resolve_show(self.conn, show_id)
             self.stats["discovered"] += 1
+            if unbilled:
+                self.stats["roles_unknown"] += 1
             self.log(f"    NEW show {o['date']} {o['venue']}, {o['city'] or '?'}: {', '.join(stored)}")
 
 
@@ -1386,7 +1470,7 @@ def ask(conn: sqlite3.Connection, client: Client, max_requests: int | None = Non
     errors = 0
     for row in state.due(conn, SOURCE, limit=100_000):
         show_id = int(row["key"].split(":", 1)[1])
-        if show_id in handled:
+        if show_id in handled or show_id in run.answered:     # answered ahead by an earlier tour
             continue
         show = _show(conn, show_id)
         if not _qualifies(show, max_acts):
